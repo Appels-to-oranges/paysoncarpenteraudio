@@ -12,7 +12,7 @@ Audio tools and products: Chrome extensions for real-time tab audio processing, 
 │   ├── chromepressor/      # Dynamic compressor Chrome extension (MV3)
 │   └── simple-chromepressor/ # Stripped-down compressor variant
 ├── max-for-live/
-│   ├── Harmonic Calculator.amxd
+│   ├── Harmonic EQ.amxd
 │   └── gyro_lfo.maxpat
 ├── Dockerfile              # Multi-stage build (Node → nginx)
 └── scripts/                # Asset generation tooling
@@ -39,5 +39,5 @@ npm run dev
 
 ## Max for Live
 
-- **Harmonic Calculator** — 16-band EQ tuned to the harmonics of a bass note, with note detection, solo and level meters
+- **Harmonic EQ** — 16-band EQ tuned to the harmonics of a bass note, with note detection, solo and level meters
 - **Gyro LFO** — LFO device with gyroscope input

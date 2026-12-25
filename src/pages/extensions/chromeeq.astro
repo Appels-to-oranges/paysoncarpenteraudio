@@ -5,7 +5,7 @@ import { extensionChromeWebStoreUrl } from '../../data/extensionStoreUrls';
 const webStoreUrl = extensionChromeWebStoreUrl.chromeeq;
 ---
 
-<BaseLayout title="ChromeEQ" description="6-band parametric EQ Chrome extension for tab audio.">
+<BaseLayout title="ChromeEQ" description="4-band parametric EQ Chrome extension for tab audio.">
 
   <section class="hero-detail">
     <div class="hero-detail-bg"></div>
@@ -15,8 +15,8 @@ const webStoreUrl = extensionChromeWebStoreUrl.chromeeq;
         <h1 class="detail-title">ChromeEQ</h1>
         <p class="detail-version">Version 1.0 &middot; Chrome Extension</p>
         <p class="detail-desc">
-          A 6-band parametric graphic equalizer for Chrome tabs. Shape the frequency response
-          of any tab audio with precise control over frequency, gain, and bandwidth.
+          A 4-band parametric equalizer for Chrome tabs. Shape the frequency response
+          of any tab audio by dragging points on a live spectrum, or typing exact values.
         </p>
         <div class="detail-actions">
           <a href={webStoreUrl} class="btn btn-primary" target="_blank" rel="noopener noreferrer">Add to Chrome</a>
@@ -56,7 +56,7 @@ const webStoreUrl = extensionChromeWebStoreUrl.chromeeq;
         <li>Pin the extension and click it on any tab with audio to start EQ processing.</li>
       </ol>
       <p class="install-note">
-        <strong>Requirements:</strong> Chrome 109+ (Manifest V3). Same architecture as Chromepressor — tab capture, offscreen document, persistent storage.
+        <strong>Requirements:</strong> Chrome 116+ (Manifest V3). Same architecture as Chromepressor — tab capture, offscreen document, persistent storage.
       </p>
     </div>
   </section>
@@ -69,36 +69,43 @@ const webStoreUrl = extensionChromeWebStoreUrl.chromeeq;
         <div class="feature-row">
           <div class="feature-icon-wrap">🎛️</div>
           <div>
-            <h3>6-Band Parametric EQ</h3>
-            <p>Six independent peaking filters, each with frequency (20 Hz – 20 kHz), gain (-12 to +12 dB), and Q (0.3 – 8) controls.</p>
+            <h3>4-Band Parametric EQ</h3>
+            <p>Four independent peaking filters, each with frequency (20 Hz – 20 kHz), gain (-20 to +20 dB), and Q (0.3 – 10) controls.</p>
           </div>
         </div>
         <div class="feature-row">
           <div class="feature-icon-wrap">🔊</div>
           <div>
-            <h3>Master Gain</h3>
-            <p>Global output gain from 0.25x to 2x. Compensate for boosts or cuts across your EQ curve.</p>
+            <h3>Output Gain and Gain Matching</h3>
+            <p>Trim the level after the EQ by up to 20 dB either way. Optional gain matching sets it for you after you move a band.</p>
           </div>
         </div>
         <div class="feature-row">
           <div class="feature-icon-wrap">📊</div>
           <div>
-            <h3>Input / Output Metering</h3>
-            <p>Real-time level readouts show input and output levels. Settings view includes a level-over-time chart.</p>
+            <h3>Live Spectrum and Output Level</h3>
+            <p>See the sound before and after the EQ behind your curve, with an output level readout and clip light. Zoom, slope, smoothing, and resolution are adjustable.</p>
           </div>
         </div>
         <div class="feature-row">
           <div class="feature-icon-wrap">🔄</div>
           <div>
-            <h3>Reset to Flat</h3>
-            <p>One click resets all band gains to 0 dB for a clean starting point.</p>
+            <h3>Limiter and Bypass</h3>
+            <p>A limiter, on by default, catches peaks after big boosts. Bypass lets you compare with the original sound.</p>
+          </div>
+        </div>
+        <div class="feature-row">
+          <div class="feature-icon-wrap">↩️</div>
+          <div>
+            <h3>Reset to Default</h3>
+            <p>One click returns every band to its default frequency and Q at 0 dB, and sets output gain back to 0 dB.</p>
           </div>
         </div>
         <div class="feature-row">
           <div class="feature-icon-wrap">💾</div>
           <div>
             <h3>Persistent Settings</h3>
-            <p>All band parameters and master gain are saved and restored between sessions via Chrome storage.</p>
+            <p>Bands, output gain, limiter, and display settings are saved and restored between sessions via Chrome storage.</p>
           </div>
         </div>
       </div>
@@ -120,16 +127,16 @@ const webStoreUrl = extensionChromeWebStoreUrl.chromeeq;
       <h2 class="section-title">Screenshots</h2>
       <div class="screenshots-grid">
         <figure>
-          <img src="/images/chromeeq/main.png" alt="ChromeEQ main view with six bands and meters" loading="lazy" />
-          <figcaption>Main view — six parametric bands, master gain, input and output levels</figcaption>
+          <img src="/images/chromeeq/main.png" alt="ChromeEQ main view with four bands, spectrum chart and output level" loading="lazy" />
+          <figcaption>Main view — four parametric bands, output gain, and output level</figcaption>
         </figure>
         <figure>
           <img src="/images/chromeeq/view-2.png" alt="ChromeEQ band controls" loading="lazy" />
           <figcaption>Band controls — frequency, gain, and Q for each band</figcaption>
         </figure>
         <figure>
-          <img src="/images/chromeeq/view-3.png" alt="ChromeEQ settings and metering" loading="lazy" />
-          <figcaption>Settings — level chart and extended metering</figcaption>
+          <img src="/images/chromeeq/view-3.png" alt="ChromeEQ settings" loading="lazy" />
+          <figcaption>Settings — chart display, gain matching, and limiter</figcaption>
         </figure>
       </div>
     </div>
@@ -140,38 +147,28 @@ const webStoreUrl = extensionChromeWebStoreUrl.chromeeq;
       <p class="section-label">Defaults</p>
       <h2 class="section-title">Default Bands</h2>
       <p class="section-desc" style="margin-bottom: 2rem;">
-        Six bands tuned to musical frequency ranges. All start flat at 0 dB gain with Q of 1.
+        Three bands for shaping the low end and one for clarity. All start flat at 0 dB gain with Q of 1.
       </p>
       <div class="bands-grid">
         <div class="band-card">
           <span class="band-num">1</span>
-          <span class="band-freq">80 Hz</span>
+          <span class="band-freq">50 Hz</span>
           <span class="band-label">Sub Bass</span>
         </div>
         <div class="band-card">
           <span class="band-num">2</span>
-          <span class="band-freq">250 Hz</span>
-          <span class="band-label">Low Mids</span>
+          <span class="band-freq">100 Hz</span>
+          <span class="band-label">Bass</span>
         </div>
         <div class="band-card">
           <span class="band-num">3</span>
-          <span class="band-freq">800 Hz</span>
-          <span class="band-label">Mids</span>
+          <span class="band-freq">200 Hz</span>
+          <span class="band-label">Low Mids</span>
         </div>
         <div class="band-card">
           <span class="band-num">4</span>
-          <span class="band-freq">2.5 kHz</span>
+          <span class="band-freq">2 kHz</span>
           <span class="band-label">Upper Mids</span>
-        </div>
-        <div class="band-card">
-          <span class="band-num">5</span>
-          <span class="band-freq">8 kHz</span>
-          <span class="band-label">Presence</span>
-        </div>
-        <div class="band-card">
-          <span class="band-num">6</span>
-          <span class="band-freq">16 kHz</span>
-          <span class="band-label">Air</span>
         </div>
       </div>
     </div>
@@ -192,11 +189,11 @@ const webStoreUrl = extensionChromeWebStoreUrl.chromeeq;
         </div>
         <div class="spec">
           <span class="spec-label">Signal Chain</span>
-          <span class="spec-value">Source → Analyser → 6× Biquad → Gain → Analyser → Output</span>
+          <span class="spec-value">Source → Analyser → 4× Biquad → Gain → Analyser → Limiter → Analyser → Output</span>
         </div>
         <div class="spec">
           <span class="spec-label">Bands</span>
-          <span class="spec-value">6 parametric peaking filters</span>
+          <span class="spec-value">4 parametric peaking filters</span>
         </div>
         <div class="spec">
           <span class="spec-label">Frequency Range</span>
@@ -204,15 +201,15 @@ const webStoreUrl = extensionChromeWebStoreUrl.chromeeq;
         </div>
         <div class="spec">
           <span class="spec-label">Gain Range</span>
-          <span class="spec-value">-12 dB to +12 dB per band</span>
+          <span class="spec-value">-20 dB to +20 dB per band</span>
         </div>
         <div class="spec">
           <span class="spec-label">Q Range</span>
-          <span class="spec-value">0.3 – 8</span>
+          <span class="spec-value">0.3 – 10</span>
         </div>
         <div class="spec">
-          <span class="spec-label">Master Gain</span>
-          <span class="spec-value">0.25x – 2x</span>
+          <span class="spec-label">Output Gain</span>
+          <span class="spec-value">-20 dB to +20 dB</span>
         </div>
         <div class="spec">
           <span class="spec-label">Permissions</span>
@@ -526,6 +523,6 @@ const webStoreUrl = extensionChromeWebStoreUrl.chromeeq;
     .hero-detail-inner { grid-template-columns: 1fr; }
     .hero-detail-image { order: -1; }
     .screenshots-grid { grid-template-columns: 1fr; }
-    .bands-grid { grid-template-columns: repeat(3, 1fr); }
+    .bands-grid { grid-template-columns: repeat(2, 1fr); }
   }
 </style>
