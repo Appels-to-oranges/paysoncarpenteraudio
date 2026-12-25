@@ -1,5 +1,9 @@
-const log = (...args) => console.log("%c[popup.js]", "color: blue; font-weight: bold;", ...args);
-const error = (...args) => console.error("%c[popup.js ERROR]", "color: red; font-weight: bold;", ...args);
+const error = (...args) => console.error("[ChromeEQ]", ...args);
+
+/** Settings and start/stop go through the background worker, which saves them. */
+const send = (type, data) => chrome.runtime.sendMessage({ type, data }).catch(() => undefined);
+/** Meters are read straight from the audio page. Undefined while nothing is captured. */
+const askAudio = (type) => chrome.runtime.sendMessage({ target: "offscreen", type }).catch(() => undefined);
 
 const NUM_BANDS = 4;
 const POINT_COLORS = ["#e06c6c", "#e6c229", "#6bc96b", "#b88fd9"];
@@ -40,14 +44,16 @@ let chartGainBottom = CHART_GAIN_BOTTOM_DEFAULT;
 let padding = { top: 10, right: 12, bottom: 24, left: 36 };
 let dragIndex = -1;
 let qAdjustIndex = -1;
-let lastQAdjustY = 0;
+/** Q change per pixel of vertical mouse movement while Ctrl is held. */
 const Q_ADJUST_SENSITIVITY = 0.03;
-/** When pointer is locked, Q change per pixel of movementY */
-const Q_ADJUST_MOVEMENT_SENSITIVITY = 0.02;
 let chartBoostDb = 20;
 let slopeDbPerOct = 3;
 let activeTabId = null;
 let chartResolutionScale = 2;
+let rowOrder = [0, 1, 2, 3]; // which band each table row shows
+let capturing = false;
+let startPending = null;
+let spectrumBins = 1024;
 
 function getSortedOrder() {
   return bands.map((_, i) => i).sort((a, b) => bands[a].frequency - bands[b].frequency);
@@ -84,17 +90,19 @@ function dbToY(db) {
   return chartBottom - t * (chartBottom - chartTop);
 }
 
+/** The real response of the peaking filters (Audio EQ Cookbook, as used by Web Audio). */
 function getEqGainAtFreq(freq) {
+  const sampleRate = 48000;
+  const phi = 4 * Math.sin((Math.PI * freq) / sampleRate) ** 2;
   let totalDb = 0;
-  const f = Math.max(1, freq);
-  for (let i = 0; i < bands.length; i++) {
-    const b = bands[i];
-    const f0 = Math.max(1, b.frequency);
-    const g = b.gainDb;
-    const q = Math.max(Q_MIN, Math.min(Q_MAX, b.Q));
-    const log2Ratio = Math.log2(f / f0);
-    const bell = Math.exp(-2 * q * q * log2Ratio * log2Ratio);
-    totalDb += g * bell;
+  for (const b of bands) {
+    if (!b.gainDb) continue;
+    const w = (2 * Math.PI * b.frequency) / sampleRate;
+    const A = Math.pow(10, b.gainDb / 40);
+    const alpha = Math.sin(w) / (2 * b.Q);
+    const mag = (c0, c1, c2) => (c0 + c1 + c2) ** 2 - (c0 * c1 + 4 * c0 * c2 + c1 * c2) * phi + c0 * c2 * phi * phi;
+    const mid = -2 * Math.cos(w);
+    totalDb += 10 * Math.log10(mag(1 + alpha * A, mid, 1 - alpha * A) / mag(1 + alpha / A, mid, 1 - alpha / A));
   }
   return totalDb;
 }
@@ -249,10 +257,12 @@ function resolutionScaleToBins(scale) {
 function applyChartResolution(scale) {
   const n = Number(scale);
   const s = RESOLUTION_SCALES.includes(n) ? n : 6;
-  chartResolutionScale = s;
   if (!canvas) return s;
-  canvas.width = CHART_BASE_WIDTH * s;
-  canvas.height = CHART_BASE_HEIGHT * s;
+  // The setting picks the number of spectrum bins. Extra canvas pixels the screen
+  // cannot show only cost battery.
+  chartResolutionScale = Math.min(s, Math.max(2, Math.ceil(window.devicePixelRatio || 1)));
+  canvas.width = CHART_BASE_WIDTH * chartResolutionScale;
+  canvas.height = CHART_BASE_HEIGHT * chartResolutionScale;
   canvasWidth = CHART_BASE_WIDTH;
   canvasHeight = CHART_BASE_HEIGHT;
   return s;
@@ -276,17 +286,19 @@ function setOutputGainFromSlider() {
   const db = roundDb(parseFloat(el.value));
   valEl.textContent = (db >= 0 ? "+" : "") + db + " dB";
   chrome.storage.local.set({ [STORAGE_OUTPUT_GAIN]: db }).catch(() => {});
-  chrome.runtime.sendMessage({ type: "apply-gain-match", data: { gainMatchDb: db } }).catch(() => {});
+  send("apply-gain-match", { gainMatchDb: db });
 }
 
 function applyGainFromPeaks(peakInputDb, peakPreLimiterDb) {
-  const gainMatchDb = roundDb(Math.max(-40, Math.min(20, peakInputDb - peakPreLimiterDb)));
   const slider = document.getElementById("output-gain-slider");
+  // The meter sits after the output gain, so correct the gain already in place.
+  const current = parseFloat(slider?.value) || 0;
+  const gainMatchDb = roundDb(Math.max(-40, Math.min(20, current + peakInputDb - peakPreLimiterDb)));
   const valEl = document.getElementById("output-gain-value");
   if (slider) slider.value = String(gainMatchDb);
   if (valEl) valEl.textContent = (gainMatchDb >= 0 ? "+" : "") + gainMatchDb + " dB";
   chrome.storage.local.set({ [STORAGE_OUTPUT_GAIN]: gainMatchDb }).catch(() => {});
-  chrome.runtime.sendMessage({ type: "apply-gain-match", data: { gainMatchDb } }).catch(() => {});
+  send("apply-gain-match", { gainMatchDb });
 }
 
 const PEAK_HOLD_MIN_MS = 2000;
@@ -308,7 +320,7 @@ function startPeakHold() {
   peakPreLimiterDb = -100;
   if (peakHoldIntervalId) clearInterval(peakHoldIntervalId);
   peakHoldIntervalId = setInterval(() => {
-    chrome.runtime.sendMessage({ type: "get-eq-stats" }, (stats) => {
+    askAudio("get-eq-stats").then((stats) => {
       if (stats && typeof stats.inputLevelDb === "number") peakInputDb = Math.max(peakInputDb, stats.inputLevelDb);
       const outDb = typeof stats?.preLimiterLevelDb === "number" ? stats.preLimiterLevelDb : stats?.outputLevelDb;
       if (typeof outDb === "number") peakPreLimiterDb = Math.max(peakPreLimiterDb, outDb);
@@ -330,7 +342,8 @@ function applyGainMatchAfterRelease() {
   const runApply = () => {
     gainMatchAfterReleaseTimeoutId = null;
     stopPeakHold();
-    if (!gainMatchingEnabled) return;
+    // Nothing was playing: there is no level to match.
+    if (!gainMatchingEnabled || peakInputDb <= -80 || peakPreLimiterDb <= -80) return;
     applyGainFromPeaks(peakInputDb, peakPreLimiterDb);
   };
   const elapsed = peakHoldStartTime != null ? Date.now() - peakHoldStartTime : 0;
@@ -360,45 +373,56 @@ function draw() {
 }
 
 function syncBandsToInfoPanel() {
-  const order = getSortedOrder();
-  for (let i = 0; i < NUM_BANDS; i++) {
+  rowOrder = getSortedOrder();
+  rowOrder.forEach((bandIndex, i) => {
     const row = document.querySelector(`.info-row[data-row="${i}"]`);
     if (!row) return;
-    const bi = order[i];
-    const b = bands[bi];
-    const freqInput = row.querySelector(".info-freq-input");
-    const gainInput = row.querySelector(".info-gain-input");
-    const qInput = row.querySelector(".info-q-input");
-    const qDial = row.querySelector(".info-q-dial");
-    if (freqInput) freqInput.value = b.frequency;
-    if (gainInput) gainInput.value = b.gainDb;
-    if (qInput) qInput.value = b.Q;
-    if (qDial) qDial.value = b.Q;
-  }
+    const b = bands[bandIndex];
+    row.querySelector(".info-freq-input").value = b.frequency;
+    row.querySelector(".info-gain-input").value = b.gainDb;
+    row.querySelector(".info-q-input").value = b.Q;
+    row.querySelector(".info-q-dial").value = b.Q;
+  });
 }
 
-function syncInfoPanelToBands() {
-  const order = getSortedOrder();
-  for (let i = 0; i < NUM_BANDS; i++) {
-    const row = document.querySelector(`.info-row[data-row="${i}"]`);
-    if (!row) return;
-    const bi = order[i];
-    const freqInput = row.querySelector(".info-freq-input");
-    const gainInput = row.querySelector(".info-gain-input");
-    const qInput = row.querySelector(".info-q-input");
-    if (freqInput) bands[bi].frequency = Math.max(FREQ_MIN, Math.min(FREQ_MAX, parseFloat(freqInput.value) || bands[bi].frequency));
-    if (gainInput) bands[bi].gainDb = Math.max(GAIN_MIN, Math.min(GAIN_MAX, parseFloat(gainInput.value) ?? 0));
-    if (qInput) bands[bi].Q = Math.max(Q_MIN, Math.min(Q_MAX, parseFloat(qInput.value) || 1));
+const FIELDS = [
+  { selector: ".info-freq-input", key: "frequency", min: FREQ_MIN, max: FREQ_MAX },
+  { selector: ".info-gain-input", key: "gainDb", min: GAIN_MIN, max: GAIN_MAX },
+  { selector: ".info-q-input", key: "Q", min: Q_MIN, max: Q_MAX },
+  { selector: ".info-q-dial", key: "Q", min: Q_MIN, max: Q_MAX },
+];
+
+function bindInfoPanel() {
+  for (const { selector, key, min, max } of FIELDS) {
+    document.querySelectorAll(selector).forEach((el, rowIndex) => {
+      // While typing, follow along once the number makes sense, but never rewrite the
+      // box: "-" and "1" are on their way to being "-6" and "1000".
+      el.addEventListener("input", () => {
+        const v = parseFloat(el.value);
+        if (!(v >= min && v <= max)) return;
+        bands[rowOrder[rowIndex]][key] = v;
+        if (key === "Q") {
+          const row = el.closest(".info-row");
+          for (const other of row.querySelectorAll(".info-q-input, .info-q-dial")) if (other !== el) other.value = v;
+        }
+        startStreamIfNeededThenSendSettings();
+      });
+      // Finished (Enter or clicked away): tidy up and re-sort the rows.
+      el.addEventListener("change", () => {
+        const v = parseFloat(el.value);
+        if (Number.isFinite(v)) bands[rowOrder[rowIndex]][key] = Math.max(min, Math.min(max, v));
+        syncBandsToInfoPanel();
+        startStreamIfNeededThenSendSettings();
+      });
+    });
   }
 }
 
 function sendEqSettings() {
-  syncInfoPanelToBands();
-  const payload = {
+  return send("update-eq-settings", {
     bands: bands.map((b) => ({ frequency: b.frequency, gainDb: b.gainDb, Q: b.Q })),
     masterGain: 1,
-  };
-  chrome.runtime.sendMessage({ type: "update-eq-settings", data: payload }).catch(() => {});
+  });
 }
 
 function resetToFlat() {
@@ -409,139 +433,78 @@ function resetToFlat() {
   if (gainSlider) gainSlider.value = "0";
   if (gainValue) gainValue.textContent = "0 dB";
   chrome.storage.local.set({ [STORAGE_OUTPUT_GAIN]: 0 }).catch(() => {});
-  chrome.runtime.sendMessage({ type: "apply-gain-match", data: { gainMatchDb: 0 } }).catch(() => {});
+  send("apply-gain-match", { gainMatchDb: 0 });
   draw();
   sendEqSettings();
-  log("Reset to default (50, 100, 200, 2k Hz; 0 dB; Q 1).");
+}
+
+function mousePosition(e) {
+  const rect = canvas.getBoundingClientRect();
+  return {
+    x: ((e.clientX - rect.left) / rect.width) * CHART_BASE_WIDTH,
+    y: ((e.clientY - rect.top) / rect.height) * CHART_BASE_HEIGHT,
+  };
 }
 
 function onMouseDown(e) {
-  const rect = canvas.getBoundingClientRect();
-  const scaleX = canvas.width / rect.width;
-  const scaleY = canvas.height / rect.height;
-  const xBuf = (e.clientX - rect.left) * scaleX;
-  const yBuf = (e.clientY - rect.top) * scaleY;
-  const x = xBuf / chartResolutionScale;
-  const y = yBuf / chartResolutionScale;
+  const { x, y } = mousePosition(e);
   const hit = hitTestPoint(x, y);
-  if (e.ctrlKey && hit >= 0) {
+  if (hit < 0) return;
+  canvas.setPointerCapture(e.pointerId); // keep the drag alive outside the chart
+  if (e.ctrlKey) {
     qAdjustIndex = hit;
-    lastQAdjustY = gainToY(bands[hit].gainDb);
     dragIndex = -1;
-    canvas.requestPointerLock();
   } else {
     dragIndex = hit;
     qAdjustIndex = -1;
-    if (dragIndex >= 0) startPeakHold();
   }
+  startPeakHold();
   updateBandHighlight();
 }
 
-function startStreamIfNeededThenSendSettings() {
-  if (!activeTabId) {
-    sendEqSettings();
-    return;
-  }
-  chrome.runtime.sendMessage({ type: "start-streaming", data: { targetTabId: activeTabId } }, (response) => {
-    if (response?.success) log("Capture started (band adjusted).");
-    sendEqSettings();
+/** Start capturing if needed. One start at a time, however fast the mouse moves. */
+function startCapture() {
+  if (capturing || activeTabId == null) return Promise.resolve(capturing);
+  startPending ||= send("start-streaming", { targetTabId: activeTabId }).then((response) => {
+    startPending = null;
+    capturing = !!response?.success;
+    if (!capturing) error("Could not start:", response?.error);
+    return capturing;
   });
+  return startPending;
+}
+
+function startStreamIfNeededThenSendSettings() {
+  startCapture();
+  sendEqSettings();
 }
 
 function onMouseMove(e) {
-  const rect = canvas.getBoundingClientRect();
-  const scaleX = canvas.width / rect.width;
-  const scaleY = canvas.height / rect.height;
-  const xBuf = (e.clientX - rect.left) * scaleX;
-  const yBuf = (e.clientY - rect.top) * scaleY;
-  const x = xBuf / chartResolutionScale;
-  const y = yBuf / chartResolutionScale;
-
-  if (dragIndex >= 0 && e.ctrlKey) {
-    if (qAdjustIndex < 0) {
-      qAdjustIndex = dragIndex;
-      lastQAdjustY = gainToY(bands[dragIndex].gainDb);
-    }
-    const dy = lastQAdjustY - y;
-    lastQAdjustY = y;
-    const b = bands[dragIndex];
-    b.Q = Math.max(Q_MIN, Math.min(Q_MAX, Math.round((b.Q + dy * Q_ADJUST_SENSITIVITY) * 100) / 100));
-    syncBandsToInfoPanel();
-    updateBandHighlight();
-    draw();
-    startStreamIfNeededThenSendSettings();
-    return;
+  const index = dragIndex >= 0 ? dragIndex : qAdjustIndex;
+  if (index < 0) return;
+  const b = bands[index];
+  if (qAdjustIndex >= 0 || e.ctrlKey) {
+    b.Q = Math.max(Q_MIN, Math.min(Q_MAX, Math.round((b.Q - e.movementY * Q_ADJUST_SENSITIVITY) * 100) / 100));
+  } else {
+    const { x, y } = mousePosition(e);
+    b.frequency = Math.round(Math.max(FREQ_MIN, Math.min(FREQ_MAX, xToFreq(x))));
+    b.gainDb = Math.round(Math.max(GAIN_MIN, Math.min(GAIN_MAX, yToGain(y))) * 10) / 10;
   }
-  if (dragIndex >= 0 && qAdjustIndex >= 0) {
-    return;
-  }
-  if (dragIndex >= 0) {
-    qAdjustIndex = -1;
-    const freq = Math.max(FREQ_MIN, Math.min(FREQ_MAX, xToFreq(x)));
-    const gainDb = Math.max(GAIN_MIN, Math.min(GAIN_MAX, yToGain(y)));
-    bands[dragIndex].frequency = Math.round(freq);
-    bands[dragIndex].gainDb = Math.round(gainDb * 10) / 10;
-    syncBandsToInfoPanel();
-    updateBandHighlight();
-    draw();
-    startStreamIfNeededThenSendSettings();
-    return;
-  }
-  if (qAdjustIndex >= 0) {
-    const dy = lastQAdjustY - y;
-    lastQAdjustY = y;
-    const b = bands[qAdjustIndex];
-    b.Q = Math.max(Q_MIN, Math.min(Q_MAX, Math.round((b.Q + dy * Q_ADJUST_SENSITIVITY) * 100) / 100));
-    syncBandsToInfoPanel();
-    updateBandHighlight();
-    draw();
-    startStreamIfNeededThenSendSettings();
-  }
+  syncBandsToInfoPanel();
+  updateBandHighlight();
+  startStreamIfNeededThenSendSettings();
 }
 
 function onMouseUp() {
-  const hadDrag = dragIndex >= 0;
-  if (document.pointerLockElement === canvas) document.exitPointerLock();
+  const hadDrag = dragIndex >= 0 || qAdjustIndex >= 0;
   dragIndex = -1;
   qAdjustIndex = -1;
   updateBandHighlight();
   if (hadDrag) applyGainMatchAfterRelease();
 }
 
-function onKeyDown(e) {
-  if (e.key === "Control" && dragIndex >= 0 && qAdjustIndex < 0) {
-    qAdjustIndex = dragIndex;
-    lastQAdjustY = gainToY(bands[dragIndex].gainDb);
-    canvas.requestPointerLock();
-  }
-}
-
-function onKeyUp(e) {
-  if (e.key === "Control") {
-    if (document.pointerLockElement === canvas) document.exitPointerLock();
-    qAdjustIndex = -1;
-    updateBandHighlight();
-  }
-}
-
-function onMouseLeave() {
-  if (document.pointerLockElement === canvas) document.exitPointerLock();
-  if (dragIndex >= 0) stopPeakHold();
-  dragIndex = -1;
-  qAdjustIndex = -1;
-  updateBandHighlight();
-}
-
-function onPointerLockChange() {
-  if (document.pointerLockElement !== canvas) {
-    qAdjustIndex = -1;
-    updateBandHighlight();
-  }
-}
-
-
 function updateBandHighlight() {
-  const order = getSortedOrder();
+  const order = rowOrder;
   const activeBand = dragIndex >= 0 ? dragIndex : qAdjustIndex;
   document.querySelectorAll(".info-row[data-row]").forEach((row) => {
     const rowIndex = parseInt(row.getAttribute("data-row"), 10);
@@ -592,9 +555,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     applyChartResolution(resScale);
     const resolutionSelect = document.getElementById("resolution-select");
     if (resolutionSelect) resolutionSelect.value = String(resScale);
-    try {
-      chrome.runtime.sendMessage({ type: "update-spectrum-bins", data: { value: resolutionScaleToBins(resScale) } });
-    } catch (_) {}
+    spectrumBins = resolutionScaleToBins(resScale);
     gainMatchingEnabled = !!stored[STORAGE_GAIN_MATCHING];
     const gainMatchingCb = document.getElementById("gain-matching-cb");
     if (gainMatchingCb) gainMatchingCb.checked = gainMatchingEnabled;
@@ -602,7 +563,6 @@ document.addEventListener("DOMContentLoaded", async () => {
     const limiterCb = document.getElementById("limiter-cb");
     if (limiterCb) limiterCb.checked = limiterEnabled;
     savedGainDb = typeof stored[STORAGE_OUTPUT_GAIN] === "number" ? Math.max(-40, Math.min(20, stored[STORAGE_OUTPUT_GAIN])) : 0;
-    try { chrome.runtime.sendMessage({ type: "update-limiter", data: { enabled: limiterEnabled } }); } catch (_) {}
   } catch (_) {}
 
   document.getElementById("settings-btn").addEventListener("click", () => {
@@ -615,9 +575,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       const val = parseFloat(smoothingSelect.value);
       if (!Number.isNaN(val) && val >= 0 && val <= 1) {
         await chrome.storage.local.set({ [STORAGE_SMOOTHING]: val }).catch(() => {});
-        try {
-          await chrome.runtime.sendMessage({ type: "update-smoothing", data: { value: val } });
-        } catch (_) {}
+        await send("update-smoothing", { value: val });
       }
     }
     const gainMatchingCb = document.getElementById("gain-matching-cb");
@@ -629,7 +587,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (limiterCb) {
       limiterEnabled = limiterCb.checked;
       chrome.storage.local.set({ [STORAGE_LIMITER]: limiterEnabled }).catch(() => {});
-      try { chrome.runtime.sendMessage({ type: "update-limiter", data: { enabled: limiterEnabled } }); } catch (_) {}
+      send("update-limiter", { enabled: limiterEnabled });
     }
     document.getElementById("settings-view").classList.add("hidden");
     document.getElementById("main-view").classList.remove("hidden");
@@ -659,51 +617,17 @@ document.addEventListener("DOMContentLoaded", async () => {
       const scale = parseInt(resolutionSelect.value, 10);
       const s = applyChartResolution(Number.isNaN(scale) ? 2 : scale);
       chrome.storage.local.set({ [STORAGE_CHART_RESOLUTION]: s }).catch(() => {});
-      try {
-        chrome.runtime.sendMessage({ type: "update-spectrum-bins", data: { value: resolutionScaleToBins(s) } });
-      } catch (_) {}
+      spectrumBins = resolutionScaleToBins(s);
+      send("update-spectrum-bins", { value: spectrumBins });
       draw();
     });
   }
 
-  canvas.addEventListener("mousedown", onMouseDown);
-  canvas.addEventListener("mousemove", onMouseMove);
-  canvas.addEventListener("mouseup", onMouseUp);
-  canvas.addEventListener("mouseleave", onMouseLeave);
-  document.addEventListener("keydown", onKeyDown);
-  document.addEventListener("keyup", onKeyUp);
-  document.addEventListener("pointerlockchange", onPointerLockChange);
-
-  document.querySelectorAll(".info-freq-input, .info-gain-input").forEach((el) => {
-    el.addEventListener("change", () => { syncInfoPanelToBands(); syncBandsToInfoPanel(); draw(); sendEqSettings(); });
-    el.addEventListener("input", () => { syncInfoPanelToBands(); syncBandsToInfoPanel(); draw(); sendEqSettings(); });
-  });
-  document.querySelectorAll(".info-q-input").forEach((qInput, rowIndex) => {
-    const syncQ = () => {
-      syncInfoPanelToBands();
-      const order = getSortedOrder();
-      const bi = order[rowIndex];
-      const row = qInput.closest(".info-row");
-      const dial = row && row.querySelector(".info-q-dial");
-      if (dial) dial.value = bands[bi].Q;
-      draw();
-      sendEqSettings();
-    };
-    qInput.addEventListener("change", syncQ);
-    qInput.addEventListener("input", syncQ);
-  });
-  document.querySelectorAll(".info-q-dial").forEach((dial, rowIndex) => {
-    dial.addEventListener("input", () => {
-      const v = parseFloat(dial.value);
-      const order = getSortedOrder();
-      bands[order[rowIndex]].Q = v;
-      const row = dial.closest(".info-row");
-      const qInput = row && row.querySelector(".info-q-input");
-      if (qInput) qInput.value = v;
-      draw();
-      sendEqSettings();
-    });
-  });
+  canvas.addEventListener("pointerdown", onMouseDown);
+  canvas.addEventListener("pointermove", onMouseMove);
+  canvas.addEventListener("pointerup", onMouseUp);
+  canvas.addEventListener("pointercancel", onMouseUp);
+  bindInfoPanel();
 
   document.getElementById("reset-flat").addEventListener("click", resetToFlat);
 
@@ -713,7 +637,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
   const bypassBtn = document.getElementById("bypass-btn");
   if (bypassBtn) {
-    chrome.runtime.sendMessage({ type: "get-bypass" }, (res) => {
+    send("get-bypass").then((res) => {
       if (res && typeof res.bypassed === "boolean") bypassBtn.classList.toggle("active", res.bypassed);
       updateBypassButtonText(bypassBtn);
     });
@@ -730,7 +654,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       }
       const isActive = bypassBtn.classList.toggle("active");
       updateBypassButtonText(bypassBtn);
-      chrome.runtime.sendMessage({ type: "set-bypass", data: { enabled: isActive } }, (res) => {
+      send("set-bypass", { enabled: isActive }).then((res) => {
         if (res && typeof res.bypassed === "boolean") bypassBtn.classList.toggle("active", res.bypassed);
         updateBypassButtonText(bypassBtn);
       });
@@ -743,7 +667,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       if (warnEl) warnEl.classList.add("hidden");
       bypassBtn.classList.add("active");
       updateBypassButtonText(bypassBtn);
-      chrome.runtime.sendMessage({ type: "set-bypass", data: { enabled: true } }, (res) => {
+      send("set-bypass", { enabled: true }).then((res) => {
         if (res && typeof res.bypassed === "boolean") bypassBtn.classList.toggle("active", res.bypassed);
         updateBypassButtonText(bypassBtn);
       });
@@ -756,12 +680,12 @@ document.addEventListener("DOMContentLoaded", async () => {
     const gainDb = roundDb(savedGainDb);
     outputGainSlider.value = String(gainDb);
     outputGainValue.textContent = (gainDb >= 0 ? "+" : "") + gainDb + " dB";
-    chrome.runtime.sendMessage({ type: "apply-gain-match", data: { gainMatchDb: gainDb } }).catch(() => {});
+    
     outputGainSlider.addEventListener("input", () => {
       const db = roundDb(parseFloat(outputGainSlider.value));
       outputGainValue.textContent = (db >= 0 ? "+" : "") + db + " dB";
       chrome.storage.local.set({ [STORAGE_OUTPUT_GAIN]: db }).catch(() => {});
-      chrome.runtime.sendMessage({ type: "apply-gain-match", data: { gainMatchDb: db } }).catch(() => {});
+      send("apply-gain-match", { gainMatchDb: db });
     });
     outputGainSlider.addEventListener("change", () => setOutputGainFromSlider());
   }
@@ -769,7 +693,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   const outputLevelDisplay = document.getElementById("output-level-display");
   const clipIndicator = document.getElementById("clip-indicator");
   const pollLevel = () => {
-    chrome.runtime.sendMessage({ type: "get-eq-stats" }, (stats) => {
+    askAudio("get-eq-stats").then((stats) => {
       if (outputLevelDisplay) {
         if (stats && typeof stats.outputLevelDb === "number") {
           const db = Math.round(stats.outputLevelDb * 10) / 10;
@@ -794,46 +718,23 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
   activeTabId = activeTab.id;
 
-  function applyLimiterAndGainAfterStreamStart() {
-    try {
-      chrome.runtime.sendMessage({ type: "update-limiter", data: { enabled: limiterEnabled } });
-      const slider = document.getElementById("output-gain-slider");
-      const db = slider ? roundDb(parseFloat(slider.value)) : savedGainDb;
-      chrome.runtime.sendMessage({ type: "apply-gain-match", data: { gainMatchDb: db } });
-    } catch (_) {}
-  }
-
   // Auto-start capture when popup opens
-  chrome.runtime.sendMessage({ type: "start-streaming", data: { targetTabId: activeTab.id } }, (response) => {
-    if (response?.success) {
-      sendEqSettings();
-      applyLimiterAndGainAfterStreamStart();
-      log("Capture started.");
-    }
-  });
+  startCapture().then((ok) => { if (ok) send("update-spectrum-bins", { value: spectrumBins }); });
 
-  document.getElementById("stop-capture").addEventListener("click", () => {
-    chrome.runtime.sendMessage({ type: "stop-streaming" }, (response) => {
-      if (response?.success) {
-        spectrumData = null;
-        spectrumInputData = null;
-        draw();
-        log("Stopped.");
-      }
-    });
+  document.getElementById("stop-capture").addEventListener("click", async () => {
+    const response = await send("stop-streaming");
+    if (!response?.success) return;
+    capturing = false;
+    spectrumData = null;
+    spectrumInputData = null;
+    bypassBtn.classList.remove("active");
+    updateBypassButtonText(bypassBtn);
   });
 
   const pollSpectrum = async () => {
-    try {
-      const data = await chrome.runtime.sendMessage({ type: "get-eq-spectrum" });
-      if (data && Array.isArray(data.spectrumDb) && data.spectrumDb.length > 0) {
-        spectrumData = data.spectrumDb;
-        spectrumInputData = Array.isArray(data.spectrumInputDb) && data.spectrumInputDb.length === data.spectrumDb.length ? data.spectrumInputDb : null;
-      } else {
-        spectrumData = null;
-        spectrumInputData = null;
-      }
-    } catch (_) {}
+    const data = await askAudio("get-eq-spectrum");
+    spectrumData = data?.spectrumDb || null;
+    spectrumInputData = data?.spectrumInputDb || null;
   };
   setInterval(pollSpectrum, POLL_MS);
   pollSpectrum();
