@@ -39,5 +39,5 @@ npm run dev
 
 ## Max for Live
 
-- **Harmonic Calculator** — Utility device for harmonic series exploration
+- **Harmonic Calculator** — 16-band EQ tuned to the harmonics of a bass note, with note detection, solo and level meters
 - **Gyro LFO** — LFO device with gyroscope input
