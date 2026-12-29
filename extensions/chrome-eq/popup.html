@@ -3,10 +3,7 @@
   <head>
     <meta charset="UTF-8">
     <title>ChromeEQ</title>
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@4.6.2/dist/css/bootstrap.min.css">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@600;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="base.css">
     <style>
       :root {
         --bg: #2a2a2a;
@@ -27,7 +24,7 @@
       body { min-width: 420px; padding: 0; margin: 0; background: var(--bg); color: var(--text); font-family: "Plus Jakarta Sans", system-ui, sans-serif; }
       .card { border: none; background: var(--bg); }
       .card-header { color: var(--text); font-weight: 800; background: var(--bg); padding: 0.5rem 0.75rem; border-bottom: 1px solid transparent; }
-      #eq-canvas { display: block; width: 400px; height: 200px; max-width: 100%; box-sizing: border-box; background: var(--bg); cursor: crosshair; }
+      #eq-canvas { display: block; width: 400px; height: 200px; max-width: 100%; box-sizing: border-box; background: var(--bg); cursor: crosshair; touch-action: none; }
       .gain-row { display: flex; align-items: center; gap: 0.5rem; padding: 0.35rem 0.75rem; background: var(--bg); border-top: 1px solid transparent; }
       .gain-label { font-size: 0.75rem; color: var(--text-dim); margin: 0; flex-shrink: 0; }
       .gain-slider { flex: 1; min-width: 0; height: 6px; accent-color: var(--text-dim); }
@@ -91,7 +88,7 @@
             <span>ChromeEQ</span>
             <img src="icons/icon128.png" alt="" width="32" height="32" style="opacity:0.9;">
           </div>
-          <canvas id="eq-canvas" width="400" height="200" title="Drag nodes to move freq/gain. Hold Ctrl (or press while dragging) and move up/down to adjust Q."></canvas>
+          <canvas id="eq-canvas" width="400" height="200" title="Drag nodes to move freq/gain. Hold Ctrl while dragging up or down to adjust Q."></canvas>
           <div class="gain-row">
             <label for="output-gain-slider" class="gain-label">Gain</label>
             <input type="range" id="output-gain-slider" class="gain-slider" min="-40" max="20" step="0.1" value="0" title="Output gain -40 to +20 dB">
@@ -214,7 +211,6 @@
         </div>
       </div>
     </div>
-    <script src="https://code.jquery.com/jquery-3.6.0.slim.min.js"></script>
     <script defer src="popup.js"></script>
   </body>
 </html>

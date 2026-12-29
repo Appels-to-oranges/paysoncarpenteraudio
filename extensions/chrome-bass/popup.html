@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <title>ChromeBass</title>
+    <link rel="stylesheet" href="popup.css">
+  </head>
+  <body>
+    <header>
+      <img src="icons/icon128.png" alt="" width="28" height="28">
+      <h1>ChromeBass</h1>
+      <button type="button" id="power" class="power" role="switch" aria-checked="false" aria-label="Bass boost"><span></span></button>
+    </header>
+
+    <p id="error" class="error" role="alert" hidden></p>
+
+    <main id="main">
+      <div class="boost">
+        <label for="boost">Bass</label>
+        <output id="boost-value" for="boost">6 dB</output>
+        <input type="range" id="boost" min="0" max="15" step="0.5" value="6">
+        <div class="marks">
+          <button type="button" data-db="3">Light</button>
+          <button type="button" data-db="6">Medium</button>
+          <button type="button" data-db="12">Heavy</button>
+        </div>
+      </div>
+
+      <fieldset class="row">
+        <legend>Listening on</legend>
+        <div class="segments">
+          <label title="Boosts down to 30 Hz"><input type="radio" name="floor" value="30" checked><span>Headphones or sub</span></label>
+          <label title="Boosts down to 45 Hz"><input type="radio" name="floor" value="45"><span>Speakers</span></label>
+          <label title="Boosts down to 80 Hz"><input type="radio" name="floor" value="80"><span>Laptop</span></label>
+        </div>
+      </fieldset>
+
+      <label class="tune">
+        <span>
+          <b>Tune to song</b>
+          <span id="tuning" class="dim" aria-live="polite"></span>
+        </span>
+        <input type="checkbox" id="auto" class="switch" role="switch">
+      </label>
+
+      <details id="advanced">
+        <summary>Advanced</summary>
+        <canvas id="chart" role="img" aria-label="Bass curve, 20 to 400 Hz"></canvas>
+        <div class="row">
+          <label class="toggle" title="Turns down only the added bass when it peaks"><input type="checkbox" id="limiter"><span>Limiter</span></label>
+          <label class="toggle" title="Rounds off peaks for a louder, harder sound"><input type="checkbox" id="clipper"><span>Clipper</span></label>
+          <button type="button" id="relisten" title="Forget this song and find its key again">Listen again</button>
+        </div>
+        <div class="row foot">
+          <span id="levels" class="dim"></span>
+          <button type="button" id="compare" title="Plays the original at the same volume while held">Hold to hear original</button>
+        </div>
+      </details>
+    </main>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

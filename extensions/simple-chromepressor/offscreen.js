@@ -1,194 +1,107 @@
-let audioContext;
-let source;
-let compressor;
-let gainNode;
-let analyserNode;
-let currentMediaStream = null;
-let pendingCompressorSettings = null;
-let measurementActive = false;
-let measurementSamples = [];
-let statsIntervalId = null;
+// Runs the sound: captured tab -> compressor -> makeup gain -> speakers.
+// Only listens to messages marked target: "offscreen". Popup messages reach every page
+// of the extension, so without that mark each one would be handled twice.
+const warn = (...args) => console.warn("[SimpleChromepressor audio]", ...args);
 
-const STATS_INTERVAL_MS = 25;
+const MEASURE_EVERY_MS = 25;
 const MEASUREMENT_SILENCE_THRESHOLD_DB = -80;
 
-function startStatsLoop() {
-  if (statsIntervalId) return;
-  if (!analyserNode || !compressor) return;
+let audioContext = null;
+let currentMediaStream = null;
+let capturedTabId = null;
+let source = null;
+let analyserNode = null;
+let compressor = null;
+let gainNode = null;
+let settings = {}; // outlives the audio graph, so a new tab starts with the right sound
 
-  const dataArray = new Float32Array(analyserNode.fftSize);
-  statsIntervalId = setInterval(() => {
-    try {
-      analyserNode.getFloatTimeDomainData(dataArray);
-      let peak = 0;
-      for (let i = 0; i < dataArray.length; i += 1) {
-        const abs = Math.abs(dataArray[i]);
-        if (abs > peak) peak = abs;
-      }
-      const inputLevelDb = peak <= 0 ? -100 : Math.max(-100, 20 * Math.log10(peak));
-      if (measurementActive && inputLevelDb > MEASUREMENT_SILENCE_THRESHOLD_DB) {
-        measurementSamples.push(inputLevelDb);
-      }
-    } catch (_) {}
-  }, STATS_INTERVAL_MS);
-}
-
-function stopStatsLoop() {
-  if (statsIntervalId) {
-    clearInterval(statsIntervalId);
-    statsIntervalId = null;
+function applySettings(instant = false) {
+  if (!compressor) return;
+  for (const key of ["threshold", "ratio", "attack", "release"]) {
+    if (typeof settings[key] === "number") compressor[key].value = settings[key];
+  }
+  if (typeof settings.gain === "number") {
+    if (instant) gainNode.gain.value = settings.gain;
+    else gainNode.gain.setTargetAtTime(settings.gain, audioContext.currentTime, 0.015);
   }
 }
 
-chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+function build(stream, tabId) {
+  teardown(); // moving to another tab: hand the previous one its sound back
+  currentMediaStream = stream;
+  capturedTabId = tabId;
+  audioContext = new AudioContext();
+  source = audioContext.createMediaStreamSource(stream);
+  analyserNode = audioContext.createAnalyser();
+  analyserNode.fftSize = 2048;
+  compressor = audioContext.createDynamicsCompressor();
+  gainNode = audioContext.createGain();
+  source.connect(analyserNode);
+  source.connect(compressor);
+  compressor.connect(gainNode);
+  gainNode.connect(audioContext.destination);
+  applySettings(true);
+
+  // The tab was closed, or Chrome ended the capture.
+  stream.getAudioTracks()[0].addEventListener("ended", () => {
+    if (currentMediaStream !== stream) return;
+    teardown();
+    chrome.runtime.sendMessage({ type: "capture-ended" }).catch(() => {});
+  });
+}
+
+function teardown() {
+  if (currentMediaStream) currentMediaStream.getTracks().forEach((t) => t.stop());
+  if (audioContext) audioContext.close().catch((e) => warn("AudioContext close error:", e));
+  audioContext = currentMediaStream = capturedTabId = source = null;
+  analyserNode = compressor = gainNode = null;
+}
+
+function peakDb(analyser) {
+  const data = new Float32Array(analyser.fftSize);
+  analyser.getFloatTimeDomainData(data);
+  let peak = 0;
+  for (const v of data) peak = Math.max(peak, Math.abs(v));
+  return peak <= 0 ? -100 : Math.max(-100, 20 * Math.log10(peak));
+}
+
+/** Average input level over a few seconds, ignoring silence. */
+async function measure(durationMs) {
+  const samples = [];
+  const until = Date.now() + durationMs;
+  while (Date.now() < until && analyserNode) {
+    const db = peakDb(analyserNode);
+    if (db > MEASUREMENT_SILENCE_THRESHOLD_DB) samples.push(db);
+    await new Promise((r) => setTimeout(r, MEASURE_EVERY_MS));
+  }
+  if (!samples.length) return { success: false, error: "No audible signal during measurement. Play audio and try again." };
+  return { success: true, averageInputLevelDb: samples.reduce((a, b) => a + b, 0) / samples.length };
+}
+
+const handlers = {
+  "get-status": () => ({ active: !!currentMediaStream, tabId: capturedTabId }),
+  "update-compressor-settings": (data) => { settings = { ...settings, ...data }; applySettings(); },
+  "stop-streaming": () => teardown(),
+};
+
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (message?.target !== "offscreen") return false;
+  const data = message.data || {};
   if (message.type === "process-stream") {
-    const streamId = message.data?.streamId;
-    if (!streamId) {
-      sendResponse({ success: false, error: "Missing streamId" });
-      return true;
-    }
-
-    const connectGraph = (media) => {
-      if (currentMediaStream) {
-        currentMediaStream.getTracks().forEach((track) => track.stop());
-        currentMediaStream = null;
-      }
-
-      if (source) {
-        try { source.disconnect(); } catch (_) {}
-      }
-
-      currentMediaStream = media;
-      source = audioContext.createMediaStreamSource(media);
-      source.connect(analyserNode);
-    };
-
-    const onReady = (media) => {
-      if (audioContext && compressor && gainNode) {
-        connectGraph(media);
-        sendResponse({ success: true });
-        return;
-      }
-
-      audioContext = new AudioContext();
-      compressor = audioContext.createDynamicsCompressor();
-      gainNode = audioContext.createGain();
-      analyserNode = audioContext.createAnalyser();
-      analyserNode.fftSize = 2048;
-      analyserNode.smoothingTimeConstant = 0.5;
-      source = audioContext.createMediaStreamSource(media);
-
-      source.connect(analyserNode);
-      analyserNode.connect(compressor);
-      compressor.connect(gainNode);
-      gainNode.connect(audioContext.destination);
-      startStatsLoop();
-
-      if (pendingCompressorSettings) {
-        const s = pendingCompressorSettings;
-        if (typeof s.threshold === "number") compressor.threshold.value = s.threshold;
-        if (typeof s.ratio === "number") compressor.ratio.value = s.ratio;
-        if (typeof s.attack === "number") compressor.attack.value = s.attack;
-        if (typeof s.release === "number") compressor.release.value = s.release;
-        if (typeof s.gain === "number") gainNode.gain.value = s.gain;
-        pendingCompressorSettings = null;
-      }
-
-      sendResponse({ success: true });
-    };
-
     navigator.mediaDevices.getUserMedia({
-      audio: {
-        mandatory: {
-          chromeMediaSource: "tab",
-          chromeMediaSourceId: streamId,
-        },
-      },
+      audio: { mandatory: { chromeMediaSource: "tab", chromeMediaSourceId: data.streamId } },
       video: false,
-    }).then(onReady).catch((err) => {
-      sendResponse({ success: false, error: err.message });
-    });
-
+    }).then((stream) => { settings = { ...settings, ...data.settings }; build(stream, data.tabId); sendResponse({ success: true }); })
+      .catch((err) => { warn("Capture failed:", err); sendResponse({ success: false, error: err.message }); });
     return true;
   }
-
-  if (message.type === "update-compressor-settings") {
-    const data = message.data || {};
-    if (!compressor || !gainNode) {
-      pendingCompressorSettings = { ...data };
-      sendResponse({ success: true });
-      return true;
-    }
-
-    if (typeof data.threshold === "number") compressor.threshold.value = data.threshold;
-    if (typeof data.ratio === "number") compressor.ratio.value = data.ratio;
-    if (typeof data.attack === "number") compressor.attack.value = data.attack;
-    if (typeof data.release === "number") compressor.release.value = data.release;
-    if (typeof data.gain === "number") gainNode.gain.value = data.gain;
-
-    sendResponse({ success: true });
+  if (message.type === "measure-input-level") {
+    if (!analyserNode) { sendResponse({ success: false, error: "No audio stream; apply capture first." }); return false; }
+    measure(Math.max(1000, Math.min(10000, Number(data.durationMs) || 3000))).then(sendResponse);
     return true;
   }
-
-  if (message.type === "start-input-measurement") {
-    const durationMs = Math.max(1000, Math.min(10000, Number(message.data?.durationMs) || 3000));
-    if (!analyserNode || !compressor) {
-      sendResponse({ success: false, error: "No audio stream; apply capture first." });
-      return true;
-    }
-    measurementSamples = [];
-    measurementActive = true;
-    sendResponse({ started: true });
-
-    setTimeout(() => {
-      measurementActive = false;
-      let averageInputLevelDb = null;
-      if (measurementSamples.length > 0) {
-        const sum = measurementSamples.reduce((acc, value) => acc + value, 0);
-        averageInputLevelDb = sum / measurementSamples.length;
-      }
-      chrome.runtime.sendMessage({
-        type: "input-measurement-done",
-        data: { averageInputLevelDb },
-      });
-    }, durationMs);
-    return false;
-  }
-
-  if (message.type === "stop-streaming") {
-    stopStatsLoop();
-    measurementActive = false;
-    measurementSamples = [];
-    if (currentMediaStream) {
-      currentMediaStream.getTracks().forEach((track) => track.stop());
-      currentMediaStream = null;
-    }
-    if (source) {
-      try { source.disconnect(); } catch (_) {}
-      source = null;
-    }
-    if (compressor) {
-      try { compressor.disconnect(); } catch (_) {}
-      compressor = null;
-    }
-    if (analyserNode) {
-      try { analyserNode.disconnect(); } catch (_) {}
-      analyserNode = null;
-    }
-    if (gainNode) {
-      try { gainNode.disconnect(); } catch (_) {}
-      gainNode = null;
-    }
-    if (audioContext) {
-      audioContext.close().catch(() => {});
-      audioContext = null;
-    }
-    pendingCompressorSettings = null;
-    sendResponse({ success: true });
-    return true;
-  }
-
+  const handler = handlers[message.type];
+  if (!handler) { warn("Unknown message:", message.type); return false; }
+  sendResponse(handler(data) || { success: true });
   return false;
 });
-
-chrome.runtime.sendMessage({ type: "offscreen-ready" });

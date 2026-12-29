@@ -1,0 +1,36 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+---
+
+<BaseLayout title="Extension Privacy Policy" description="Privacy policy for the ChromeBass, ChromeEQ, Chromepressor and SimpleChromepressor Chrome extensions.">
+  <section class="section">
+    <div class="container policy">
+      <h1>Extension Privacy Policy</h1>
+      <p class="updated">Last updated December 28, 2026</p>
+
+      <p>This policy covers the ChromeBass, ChromeEQ, Chromepressor and SimpleChromepressor extensions for Chrome.</p>
+      <p><strong>These extensions do not collect, send, sell or share any user data.</strong> They have no accounts, ads or analytics, and they make no network requests.</p>
+
+      <h2>Your audio</h2>
+      <p>An extension only processes the sound of a tab after you open it on that tab. The sound is processed on your computer while it plays. It is never recorded, saved or sent anywhere.</p>
+
+      <h2>Your settings</h2>
+      <p>Your settings, such as the boost level, are saved in Chrome's storage on your computer. They are deleted when you remove the extension.</p>
+
+      <h2>Tab titles (ChromeBass only)</h2>
+      <p>While ChromeBass is on, it looks at the title of the tab you turned it on for, so that it can tell when a new song starts. The title is only held in memory while the boost is on. It is never saved or sent anywhere.</p>
+
+      <h2>Changes and questions</h2>
+      <p>If this policy changes, the new version will be posted on this page. For questions, <a href="https://github.com/Appels-to-oranges/paysoncarpenteraudio/issues" target="_blank" rel="noopener noreferrer">open an issue on GitHub</a>.</p>
+    </div>
+  </section>
+</BaseLayout>
+
+<style>
+  .policy { max-width: 720px; }
+  h1 { font-size: clamp(2rem, 5vw, 2.75rem); font-weight: 900; letter-spacing: -0.04em; line-height: 1.1; }
+  h2 { font-size: 1.15rem; font-weight: 700; margin-top: 2rem; }
+  p { color: var(--text-secondary); line-height: 1.7; margin-top: 0.75rem; }
+  .updated { font-size: 0.85rem; color: var(--text-muted); }
+  .policy a { text-decoration: underline; }
+</style>

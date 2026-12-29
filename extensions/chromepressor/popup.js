@@ -85,11 +85,14 @@ const VISUALIZER_DURATION_SEC = 10;
 const VISUALIZER_POLL_MS = 25;
 const VISUALIZER_MAX_SAMPLES = Math.max(1, (VISUALIZER_DURATION_SEC * 1000) / VISUALIZER_POLL_MS);
 const VISUALIZER_INPUT_RANGE_DB = 50;  // -50 to 0 dB for input
+/** Meters are read straight from the audio page. Undefined while nothing is captured. */
+const askAudio = (type) => chrome.runtime.sendMessage({ target: "offscreen", type }).catch(() => undefined);
 const VISUALIZER_GR_RANGE_DB = 24;     // 0 to 24 dB for gain reduction
 
 const visualizerHistory = {
   inputLevelDb: [],
   gainReductionDb: [],
+  outputLevelDb: [],
 };
 
 function showMainView() {
@@ -102,30 +105,13 @@ async function showVisualizerView() {
   document.getElementById("visualizer-view").classList.add("active");
   visualizerHistory.inputLevelDb = [];
   visualizerHistory.gainReductionDb = [];
+  visualizerHistory.outputLevelDb = [];
   try {
     const response = await chrome.runtime.sendMessage({ type: "get-compressor-settings" });
     if (response?.settings && typeof response.settings === "object") {
       applySettingsToVizForm(response.settings);
-    } else {
-      const settings = {
-        threshold: parseFloat(document.getElementById("threshold").value),
-        ratio: parseFloat(document.getElementById("ratio").value),
-        attack: parseFloat(document.getElementById("attack").value),
-        release: parseFloat(document.getElementById("release").value),
-        gain: parseFloat(document.getElementById("gain").value),
-      };
-      applySettingsToVizForm(settings);
     }
-  } catch (_) {
-    const settings = {
-      threshold: parseFloat(document.getElementById("threshold").value),
-      ratio: parseFloat(document.getElementById("ratio").value),
-      attack: parseFloat(document.getElementById("attack").value),
-      release: parseFloat(document.getElementById("release").value),
-      gain: parseFloat(document.getElementById("gain").value),
-    };
-    applySettingsToVizForm(settings);
-  }
+  } catch (_) {} // the form keeps the values it already shows
   updateVisualizerLabels();
   drawVisualizer();
 }
@@ -144,12 +130,9 @@ function updateVisualizerLabels() {
     if (outEl) outEl.textContent = "— dB";
     return;
   }
-  const gainEl = document.getElementById("viz-gain");
-  const gain = gainEl ? parseFloat(gainEl.value) : 1;
-  const inputDb = visualizerHistory.inputLevelDb[n - 1];
   const grDb = visualizerHistory.gainReductionDb[n - 1];
   const grText = grDb != null && Number.isFinite(grDb) ? formatDb(grDb) + " dB" : "— dB";
-  const outDb = (inputDb != null && grDb != null) ? inputDb - grDb + (gain - 1) * 6 : null;
+  const outDb = visualizerHistory.outputLevelDb[n - 1];
   const outText = (outDb != null && Number.isFinite(outDb) && outDb > -99)
     ? outDb.toFixed(1) + " dB"
     : "−∞ dB";
@@ -179,8 +162,6 @@ function drawVisualizer() {
   const thresholdDb = thresholdEl ? parseFloat(thresholdEl.value) : -24;
   const showGr = document.getElementById("visualizer-gr-check")?.checked !== false;
   const showOut = document.getElementById("visualizer-out-check")?.checked === true;
-  const gainEl = document.getElementById("viz-gain");
-  const gain = gainEl ? parseFloat(gainEl.value) : 1;
 
   const inputMinDb = -VISUALIZER_INPUT_RANGE_DB;
   const inputMaxDb = 0;
@@ -205,7 +186,7 @@ function drawVisualizer() {
   const n = Math.min(inputArr.length, grArr.length);
   if (n === 0) return;
 
-  // Fixed 15s window: full width = 15s, newest always at right
+  // Fixed 10s window: full width = 10s, newest always at right
   const stepX = chartWidth / (VISUALIZER_MAX_SAMPLES - 1);
   function sampleIndexToX(i) {
     const slot = (VISUALIZER_MAX_SAMPLES - n) + i;
@@ -260,9 +241,7 @@ function drawVisualizer() {
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     for (let i = 0; i < n; i++) {
-      const inDb = inputArr[i];
-      const gr = grArr[i];
-      const outDb = (inDb != null && gr != null) ? inDb - gr + (gain - 1) * 6 : inputMinDb;
+      const outDb = visualizerHistory.outputLevelDb[i] ?? inputMinDb;
       const y = inputDbToY(outDb);
       const x = sampleIndexToX(i);
       if (i === 0) ctx.moveTo(x, y);
@@ -326,7 +305,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   // Poll compressor stats (input level, gain reduction) while popup is open
   const pollStats = async () => {
     try {
-      const stats = await chrome.runtime.sendMessage({ type: "get-compressor-stats" });
+      const stats = await askAudio("get-compressor-stats");
       updateStatsDisplay(stats);
       if (isVisualizerActive() && stats) {
         const inDb = stats.inputLevelDb != null ? stats.inputLevelDb : -100;
@@ -334,9 +313,11 @@ document.addEventListener("DOMContentLoaded", async () => {
         const hi = visualizerHistory;
         hi.inputLevelDb.push(inDb);
         hi.gainReductionDb.push(grDb);
+        hi.outputLevelDb.push(stats.outputLevelDb ?? -100);
         if (hi.inputLevelDb.length > VISUALIZER_MAX_SAMPLES) {
           hi.inputLevelDb.shift();
           hi.gainReductionDb.shift();
+          hi.outputLevelDb.shift();
         }
         drawVisualizer();
       }
