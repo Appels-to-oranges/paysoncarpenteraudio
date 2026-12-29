@@ -8,6 +8,7 @@ Audio tools and products: Chrome extensions for real-time tab audio processing, 
 ├── src/                    # Astro site source
 ├── public/                 # Static site assets
 ├── extensions/
+│   ├── chrome-bass/        # Key-aware bass boost Chrome extension (MV3)
 │   ├── chrome-eq/          # Parametric EQ Chrome extension (MV3)
 │   ├── chromepressor/      # Dynamic compressor Chrome extension (MV3)
 │   └── simple-chromepressor/ # Stripped-down compressor variant
@@ -22,6 +23,7 @@ Audio tools and products: Chrome extensions for real-time tab audio processing, 
 
 All extensions use the same Chrome MV3 architecture: service worker for tab capture, offscreen document for Web Audio processing, popup UI for controls.
 
+- **ChromeBass** — One-slider bass boost that limits only the bass and can tune itself to the song's root note
 - **ChromeEQ** — 4-band parametric EQ with spectrum visualization, limiter, bypass, and gain match
 - **Chromepressor** — Dynamic range compressor with threshold, ratio, attack, release, makeup gain, and peak metering
 - **SimpleChromepressor** — Lightweight compressor variant with fewer controls

@@ -1,0 +1,24 @@
+{
+  "name": "ChromeBass",
+  "version": "1.2",
+  "manifest_version": 3,
+  "minimum_chrome_version": "116",
+  "description": "Easy bass boost for any tab, without squashing the highs. Can tune itself to the key of the song.",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "permissions": ["offscreen", "tabCapture", "activeTab", "storage"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  }
+}
